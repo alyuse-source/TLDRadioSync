@@ -138,16 +138,26 @@ namespace TLDRadioSync
         private static Type   _networkingScriptType;
         private static Type   _hoodType;
 
+        private static Type   _radioCHType;
+
         // ── Reflection fields/methods cache ──
+        private static FieldInfo  _mainSingletonField;
         private static FieldInfo  _mainCustomRadioField;
         private static FieldInfo  _mainClosestRadioField;
+        private static FieldInfo  _mainRadioChsAMField;
+        private static FieldInfo  _chCurrentClipField;
+        private static FieldInfo  _chCTimeField;
+        private static FieldInfo  _chStartTimeField;
+        private static FieldInfo  _chCMaxTimeField;
         private static FieldInfo  _cmsPathsField;
         private static FieldInfo  _cmsCurrentSongField;
         private static FieldInfo  _cmsNotYetPlayedField;
         private static MethodInfo _cmsLoadOneSongMethod;
         private static MethodInfo _cmsLoadRandomSongMethod;
+        private static MethodInfo _cmsSupportedFileMethod;
         private static FieldInfo  _radioSSField; // AudioSource SS (station sound)
         private static FieldInfo  _radioSCField; // AudioSource SC (channel)
+        private static FieldInfo  _radioSC2Field;
         private static FieldInfo  _radioONField;
         private static MethodInfo _syncIsHostMethod;
         private static MethodInfo _syncIsConnectedMethod;
@@ -185,6 +195,7 @@ namespace TLDRadioSync
                 _syncScriptType       = gameAsm.GetType("syncScript");
                 _custommusicType      = gameAsm.GetType("custommusicscript");
                 _radioscriptType      = gameAsm.GetType("radioscript");
+                _radioCHType          = gameAsm.GetType("mainscript+radioCH");
                 _networkingScriptType = gameAsm.GetType("GeneszSteamP2PBase.networkingScript");
                 _hoodType             = gameAsm.GetType("GeneszSteamP2PBase.SteamP2PNetworkingUnderTheHoodScript");
 
@@ -199,10 +210,27 @@ namespace TLDRadioSync
                 }
 
                 // ── mainscript field'ları ──
+                _mainSingletonField    = _mainscriptType.GetField("s",
+                    BindingFlags.Public | BindingFlags.Static);
                 _mainCustomRadioField  = _mainscriptType.GetField("customRadio",
                     BindingFlags.Public | BindingFlags.Instance);
                 _mainClosestRadioField = _mainscriptType.GetField("closestRadioToPlayer",
                     BindingFlags.Public | BindingFlags.Instance);
+                _mainRadioChsAMField   = _mainscriptType.GetField("radioChsAM",
+                    BindingFlags.Public | BindingFlags.Instance);
+
+                // ── mainscript+radioCH field'ları ──
+                if (_radioCHType != null)
+                {
+                    _chCurrentClipField = _radioCHType.GetField("currentClip",
+                        BindingFlags.Public | BindingFlags.Instance);
+                    _chCTimeField       = _radioCHType.GetField("cTime",
+                        BindingFlags.Public | BindingFlags.Instance);
+                    _chStartTimeField   = _radioCHType.GetField("startTime",
+                        BindingFlags.Public | BindingFlags.Instance);
+                    _chCMaxTimeField    = _radioCHType.GetField("cMaxTime",
+                        BindingFlags.Public | BindingFlags.Instance);
+                }
 
                 // ── custommusicscript field/method'ları ──
                 _cmsPathsField          = _custommusicType.GetField("paths",
@@ -215,13 +243,17 @@ namespace TLDRadioSync
                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
                 _cmsLoadRandomSongMethod = _custommusicType.GetMethod("LoadRandomSong",
                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                _cmsSupportedFileMethod = _custommusicType.GetMethod("SupportedFile",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
 
                 // ── radioscript field'ları ──
-                _radioSSField = _radioscriptType.GetField("SS",
+                _radioSSField  = _radioscriptType.GetField("SS",
                     BindingFlags.Public | BindingFlags.Instance);
-                _radioSCField = _radioscriptType.GetField("SC",
+                _radioSCField  = _radioscriptType.GetField("SC",
                     BindingFlags.Public | BindingFlags.Instance);
-                _radioONField = _radioscriptType.GetField("ON",
+                _radioSC2Field = _radioscriptType.GetField("SC2",
+                    BindingFlags.Public | BindingFlags.Instance);
+                _radioONField  = _radioscriptType.GetField("ON",
                     BindingFlags.Public | BindingFlags.Instance);
 
                 // ── syncScript ve P2P hood method/field'ları (Public/NonPublic + Instance/Static) ──
@@ -371,6 +403,42 @@ namespace TLDRadioSync
             return _radioSCField.GetValue(radio) as AudioSource;
         }
 
+        public static object GetCustomRadioChannel()
+        {
+            if (_mainscriptInstance == null || _mainRadioChsAMField == null) return null;
+            var list = _mainRadioChsAMField.GetValue(_mainscriptInstance) as System.Collections.IList;
+            if (list == null || list.Count <= 2) return null;
+            return list[2]; // Custom Radio = radioChsAM[2]
+        }
+
+        public static AudioClip GetCustomChannelClip()
+        {
+            var ch = GetCustomRadioChannel();
+            if (ch == null || _chCurrentClipField == null) return null;
+            return _chCurrentClipField.GetValue(ch) as AudioClip;
+        }
+
+        public static float GetCustomChannelTime()
+        {
+            var ch = GetCustomRadioChannel();
+            if (ch == null || _chCTimeField == null) return 0f;
+            return (float)_chCTimeField.GetValue(ch);
+        }
+
+        public static void SetCustomChannelTime(float time)
+        {
+            var ch = GetCustomRadioChannel();
+            if (ch == null) return;
+            _chCTimeField?.SetValue(ch, time);
+            _chStartTimeField?.SetValue(ch, Time.time - time);
+        }
+
+        public static AudioSource GetRadioChannelSource2(object radio)
+        {
+            if (radio == null || _radioSC2Field == null) return null;
+            return _radioSC2Field.GetValue(radio) as AudioSource;
+        }
+
         public static bool IsRadioOn(object radio)
         {
             if (radio == null || _radioONField == null) return false;
@@ -502,12 +570,6 @@ namespace TLDRadioSync
             var cms = GameRefs.GetCustomMusicScript();
             if (cms == null) return;
 
-            var radio = GameRefs.GetClosestRadio();
-            if (radio == null) return;
-
-            var audioSrc = GameRefs.GetRadioAudioSource(radio);
-            bool radioOn = GameRefs.IsRadioOn(radio);
-
             var paths = GameRefs.GetCustomMusicPaths(cms);
             int currentSong = GameRefs.GetCurrentSongIndex(cms);
 
@@ -515,16 +577,20 @@ namespace TLDRadioSync
                 return;
 
             string songFileName = Path.GetFileName(paths[currentSong]);
-            float  playbackTime = (audioSrc != null) ? audioSrc.time : 0f;
-            bool   isPlaying    = radioOn && (audioSrc != null && audioSrc.isPlaying);
+            float  playbackTime = GameRefs.GetCustomChannelTime();
 
-            // Değişiklik yoksa gönderme (bandwidth tasarrufu)
-            if (songFileName == _lastSentSong &&
-                Mathf.Abs(playbackTime - _lastSentTime) < 2f &&
-                isPlaying == _lastSentPlaying)
+            var radio = GameRefs.GetClosestRadio();
+            bool isPlaying = radio == null || GameRefs.IsRadioOn(radio);
+
+            // Eğer radyonun SC AudioSource'u şu an bu klibi çalıyorsa daha güncel süreyi al
+            if (radio != null)
             {
-                // Yine de pozisyonu güncelle
-                _lastSentTime = playbackTime;
+                var sc = GameRefs.GetRadioChannelSource(radio);
+                var chClip = GameRefs.GetCustomChannelClip();
+                if (sc != null && chClip != null && sc.clip == chClip && sc.isPlaying)
+                {
+                    playbackTime = sc.time;
+                }
             }
 
             _lastSentSong    = songFileName;
@@ -539,34 +605,24 @@ namespace TLDRadioSync
             byte[] packet     = new byte[packetSize];
 
             int offset = 0;
-
-            // Message Type (254 = custom radio sync, oyunun kullanmadığı bir ID)
             packet[offset++] = 254;
-
-            // Song name length (2 bytes, little-endian)
             packet[offset++] = (byte)(songBytes.Length & 0xFF);
             packet[offset++] = (byte)((songBytes.Length >> 8) & 0xFF);
-
-            // Song name
             Buffer.BlockCopy(songBytes, 0, packet, offset, songBytes.Length);
             offset += songBytes.Length;
 
-            // Playback time (4 bytes, float)
             byte[] timeBytes = BitConverter.GetBytes(playbackTime);
             Buffer.BlockCopy(timeBytes, 0, packet, offset, 4);
             offset += 4;
 
-            // Is playing (1 byte)
             packet[offset++] = isPlaying ? (byte)1 : (byte)0;
 
-            // ── Steam P2P ile gönder ──
             BroadcastPacket(packet);
 
             if (RadioSyncPlugin.DebugLogging.Value)
             {
                 RadioSyncPlugin.Logger.LogInfo(
-                    $"[RadioSync] SENT: {songFileName} @ {playbackTime:F1}s, " +
-                    $"playing={isPlaying}");
+                    $"[RadioSync] SENT: {songFileName} @ {playbackTime:F1}s, playing={isPlaying}");
             }
         }
 
@@ -664,13 +720,21 @@ namespace TLDRadioSync
             var cms = GameRefs.GetCustomMusicScript();
             if (cms == null) return;
 
-            var radio = GameRefs.GetClosestRadio();
-            if (radio == null) return;
-
-            var audioSrc = GameRefs.GetRadioAudioSource(radio);
-            if (audioSrc == null) return;
-
             var paths = GameRefs.GetCustomMusicPaths(cms);
+            if (paths == null || paths.Count == 0)
+            {
+                // Client hiç radyoyu açmadıysa paths boş olabilir, klasörü tara
+                if (Directory.Exists(CustomRadioFolder) && paths != null)
+                {
+                    var exts = new[] { ".mp3", ".ogg", ".wav" };
+                    foreach (var f in Directory.GetFiles(CustomRadioFolder))
+                    {
+                        if (exts.Contains(Path.GetExtension(f).ToLowerInvariant()))
+                            paths.Add(f);
+                    }
+                }
+            }
+
             if (paths == null || paths.Count == 0) return;
 
             // ── Doğru şarkıyı bul ──
@@ -680,39 +744,33 @@ namespace TLDRadioSync
             {
                 int matchedIndex = paths.IndexOf(matchedPath);
                 int currentIndex = GameRefs.GetCurrentSongIndex(cms);
+                var currentClip  = GameRefs.GetCustomChannelClip();
 
-                // Şarkı değiştiyse yükle
-                if (currentIndex != matchedIndex || !audioSrc.isPlaying)
+                // Şarkı değiştiyse veya henüz klip yüklenmediyse yükle
+                if (currentIndex != matchedIndex || currentClip == null)
                 {
                     GameRefs.SetCurrentSongIndex(cms, matchedIndex);
                     GameRefs.LoadOneSong(cms, matchedPath);
 
-                    // Yüklendikten sonra pozisyonu ayarla
-                    StartCoroutine(SetPlaybackPositionAfterLoad(
-                        audioSrc, _pendingTime, _pendingPlaying));
-
+                    StartCoroutine(SetPlaybackPositionAfterLoad(_pendingTime));
                     ShowUIMessage($"♫ {Path.GetFileNameWithoutExtension(_pendingSongName)}");
                 }
                 else
                 {
                     // Aynı şarkı - sadece pozisyon düzelt
-                    float diff = Mathf.Abs(audioSrc.time - _pendingTime);
+                    float currentTime = GameRefs.GetCustomChannelTime();
+                    var radio = GameRefs.GetClosestRadio();
+                    var sc = radio != null ? GameRefs.GetRadioChannelSource(radio) : null;
+                    if (sc != null && sc.clip == currentClip && sc.isPlaying)
+                        currentTime = sc.time;
+
+                    float diff = Mathf.Abs(currentTime - _pendingTime);
                     if (diff > RadioSyncPlugin.MaxDesyncToleranceSeconds.Value)
                     {
-                        if (audioSrc.clip != null)
-                        {
-                            audioSrc.time = Mathf.Clamp(
-                                _pendingTime, 0f, audioSrc.clip.length - 0.1f);
-                        }
+                        ApplyChannelTime(_pendingTime);
                         ShowUIMessage($"🔄 Pozisyon düzeltildi ({diff:F1}s)");
                     }
                 }
-
-                // Play/Pause sync
-                if (_pendingPlaying && !audioSrc.isPlaying)
-                    audioSrc.Play();
-                else if (!_pendingPlaying && audioSrc.isPlaying)
-                    audioSrc.Pause();
             }
             else
             {
@@ -722,28 +780,49 @@ namespace TLDRadioSync
             }
         }
 
+        private void ApplyChannelTime(float targetTime)
+        {
+            var clip = GameRefs.GetCustomChannelClip();
+            if (clip == null) return;
+
+            float clamped = Mathf.Clamp(targetTime, 0f, Mathf.Max(0.1f, clip.length - 0.1f));
+            GameRefs.SetCustomChannelTime(clamped);
+
+            var radio = GameRefs.GetClosestRadio();
+            if (radio != null)
+            {
+                var sc = GameRefs.GetRadioChannelSource(radio);
+                if (sc != null && sc.clip == clip)
+                    sc.time = clamped;
+
+                var sc2 = GameRefs.GetRadioChannelSource2(radio);
+                if (sc2 != null && sc2.clip == clip)
+                    sc2.time = clamped;
+            }
+        }
+
         // ====================================================================
         // Yükleme sonrası pozisyon ayarla
         // ====================================================================
-        private IEnumerator SetPlaybackPositionAfterLoad(
-            AudioSource src, float targetTime, bool shouldPlay)
+        private IEnumerator SetPlaybackPositionAfterLoad(float targetTime)
         {
-            // Şarkının yüklenmesini bekle (en fazla 5 saniye)
+            AudioClip prevClip = GameRefs.GetCustomChannelClip();
             float waited = 0f;
-            while (waited < 5f && (src.clip == null || src.clip.loadState != AudioDataLoadState.Loaded))
+
+            // LoadOneSong yeni klibi radioChsAM[2].currentClip'e atayana kadar bekle
+            while (waited < 6f)
             {
-                yield return new WaitForSeconds(0.2f);
-                waited += 0.2f;
+                var cur = GameRefs.GetCustomChannelClip();
+                if (cur != null && cur != prevClip && cur.loadState == AudioDataLoadState.Loaded)
+                    break;
+
+                yield return new WaitForSeconds(0.15f);
+                waited += 0.15f;
             }
 
-            if (src.clip != null)
+            if (GameRefs.GetCustomChannelClip() != null)
             {
-                // Geçen süreyi hesaba kat
-                float adjustedTime = targetTime + waited;
-                src.time = Mathf.Clamp(adjustedTime, 0f, src.clip.length - 0.1f);
-
-                if (shouldPlay && !src.isPlaying)
-                    src.Play();
+                ApplyChannelTime(targetTime + waited);
             }
         }
 
@@ -911,6 +990,18 @@ namespace TLDRadioSync
         static bool Prepare()
         {
             return TargetMethod() != null;
+        }
+
+        /// <summary>
+        /// Client'ta oyunun kendi kendine rastgele başka şarkı yüklemesini engelle.
+        /// </summary>
+        static bool Prefix()
+        {
+            if (GameRefs.IsInitialized && GameRefs.IsConnected() && !GameRefs.IsHost())
+            {
+                return false; // Client rastgele şarkı açamaz, host'u bekler
+            }
+            return true;
         }
 
         /// <summary>
