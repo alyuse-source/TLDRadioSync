@@ -129,12 +129,14 @@ namespace TLDRadioSync
     internal static class GameRefs
     {
         // ── Cache ──
-        private static object _mainscriptInstance;
-        private static object _syncScriptInstance;
+        private static UnityEngine.Object _mainscriptInstance;
+        private static UnityEngine.Object _syncScriptInstance;
         private static Type   _mainscriptType;
         private static Type   _syncScriptType;
         private static Type   _custommusicType;
         private static Type   _radioscriptType;
+        private static Type   _networkingScriptType;
+        private static Type   _hoodType;
 
         // ── Reflection fields/methods cache ──
         private static FieldInfo  _mainCustomRadioField;
@@ -149,6 +151,11 @@ namespace TLDRadioSync
         private static FieldInfo  _radioONField;
         private static MethodInfo _syncIsHostMethod;
         private static MethodInfo _syncIsConnectedMethod;
+        private static FieldInfo  _netSingletonField;
+        private static FieldInfo  _netHoodField;
+        private static FieldInfo  _hoodIsHostField;
+        private static FieldInfo  _hoodIsConnectedField;
+        private static FieldInfo  _hoodLobbyIdField;
 
         public static bool IsInitialized { get; private set; }
 
@@ -174,10 +181,12 @@ namespace TLDRadioSync
                     return false;
                 }
 
-                _mainscriptType  = gameAsm.GetType("mainscript");
-                _syncScriptType  = gameAsm.GetType("syncScript");
-                _custommusicType = gameAsm.GetType("custommusicscript");
-                _radioscriptType = gameAsm.GetType("radioscript");
+                _mainscriptType       = gameAsm.GetType("mainscript");
+                _syncScriptType       = gameAsm.GetType("syncScript");
+                _custommusicType      = gameAsm.GetType("custommusicscript");
+                _radioscriptType      = gameAsm.GetType("radioscript");
+                _networkingScriptType = gameAsm.GetType("GeneszSteamP2PBase.networkingScript");
+                _hoodType             = gameAsm.GetType("GeneszSteamP2PBase.SteamP2PNetworkingUnderTheHoodScript");
 
                 if (_mainscriptType == null || _syncScriptType == null ||
                     _custommusicType == null || _radioscriptType == null)
@@ -215,11 +224,19 @@ namespace TLDRadioSync
                 _radioONField = _radioscriptType.GetField("ON",
                     BindingFlags.Public | BindingFlags.Instance);
 
-                // ── syncScript method'ları ──
-                _syncIsHostMethod      = _syncScriptType.GetMethod("IsHost",
-                    BindingFlags.Public | BindingFlags.Instance);
-                _syncIsConnectedMethod = _syncScriptType.GetMethod("IsConnected",
-                    BindingFlags.Public | BindingFlags.Instance);
+                // ── syncScript ve P2P hood method/field'ları (Public/NonPublic + Instance/Static) ──
+                const BindingFlags anyFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+                _syncIsHostMethod      = _syncScriptType.GetMethod("IsHost", anyFlags);
+                _syncIsConnectedMethod = _syncScriptType.GetMethod("IsConnected", anyFlags);
+
+                if (_networkingScriptType != null && _hoodType != null)
+                {
+                    _netSingletonField    = _networkingScriptType.GetField("s", anyFlags);
+                    _netHoodField         = _networkingScriptType.GetField("hood", anyFlags);
+                    _hoodIsHostField      = _hoodType.GetField("isHost", anyFlags);
+                    _hoodIsConnectedField = _hoodType.GetField("isConnected", anyFlags);
+                    _hoodLobbyIdField     = _hoodType.GetField("ConnectedLobbyID", anyFlags);
+                }
 
                 IsInitialized = true;
                 RadioSyncPlugin.Logger.LogInfo("[RadioSync] Oyun referansları başarıyla yüklendi!");
@@ -248,16 +265,54 @@ namespace TLDRadioSync
 
         // ── Public Accessors ──
 
+        public static object GetHood()
+        {
+            if (_netSingletonField == null || _netHoodField == null) return null;
+            var net = _netSingletonField.GetValue(null);
+            if (net == null) return null;
+            return _netHoodField.GetValue(net);
+        }
+
+        public static CSteamID GetConnectedLobbyID()
+        {
+            try
+            {
+                var hood = GetHood();
+                if (hood != null && _hoodLobbyIdField != null)
+                    return (CSteamID)_hoodLobbyIdField.GetValue(hood);
+            }
+            catch { }
+            return CSteamID.Nil;
+        }
+
         public static bool IsHost()
         {
-            if (_syncScriptInstance == null || _syncIsHostMethod == null) return false;
-            return (bool)_syncIsHostMethod.Invoke(_syncScriptInstance, null);
+            var hood = GetHood();
+            if (hood != null && _hoodIsHostField != null)
+                return (bool)_hoodIsHostField.GetValue(hood);
+
+            if (_syncIsHostMethod != null)
+            {
+                object target = _syncIsHostMethod.IsStatic ? null : (object)_syncScriptInstance;
+                if (_syncIsHostMethod.IsStatic || target != null)
+                    return (bool)_syncIsHostMethod.Invoke(target, null);
+            }
+            return false;
         }
 
         public static bool IsConnected()
         {
-            if (_syncScriptInstance == null || _syncIsConnectedMethod == null) return false;
-            return (bool)_syncIsConnectedMethod.Invoke(_syncScriptInstance, null);
+            var hood = GetHood();
+            if (hood != null && _hoodIsConnectedField != null)
+                return (bool)_hoodIsConnectedField.GetValue(hood);
+
+            if (_syncIsConnectedMethod != null)
+            {
+                object target = _syncIsConnectedMethod.IsStatic ? null : (object)_syncScriptInstance;
+                if (_syncIsConnectedMethod.IsStatic || target != null)
+                    return (bool)_syncIsConnectedMethod.Invoke(target, null);
+            }
+            return false;
         }
 
         public static object GetSyncScript() => _syncScriptInstance;
@@ -552,38 +607,7 @@ namespace TLDRadioSync
         // ====================================================================
         private CSteamID GetCurrentLobbyID()
         {
-            // syncScript veya SteamP2PMenuHandlerScript'ten lobby ID'yi almaya çalış
-            try
-            {
-                var gameAsm = AppDomain.CurrentDomain.GetAssemblies()
-                    .FirstOrDefault(a => a.GetName().Name == "Assembly-CSharp");
-
-                // SteamP2PMenuHandlerScript'te ConnectedLobbyID field'ı var
-                var menuType = gameAsm?.GetType("SteamP2PMenuHandlerScript");
-                if (menuType != null)
-                {
-                    var lobbyField = menuType.GetField("ConnectedLobbyID",
-                        BindingFlags.Public | BindingFlags.NonPublic |
-                        BindingFlags.Instance | BindingFlags.Static);
-
-                    if (lobbyField != null)
-                    {
-                        if (lobbyField.IsStatic)
-                        {
-                            return (CSteamID)lobbyField.GetValue(null);
-                        }
-                        else
-                        {
-                            var instance = UnityEngine.Object.FindObjectOfType(menuType);
-                            if (instance != null)
-                                return (CSteamID)lobbyField.GetValue(instance);
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            return CSteamID.Nil;
+            return GameRefs.GetConnectedLobbyID();
         }
 
         // ====================================================================
